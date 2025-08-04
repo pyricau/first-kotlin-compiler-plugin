@@ -4,78 +4,55 @@ import com.github.thalesdev.firstkotlincompilerplugin.FirstKotlinCompilerDebugLo
 import org.jetbrains.kotlin.backend.common.IrElementTransformerVoidWithContext
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
-import org.jetbrains.kotlin.ir.IrBuiltIns
-import org.jetbrains.kotlin.ir.IrStatement
-import org.jetbrains.kotlin.ir.builders.irCall
+import org.jetbrains.kotlin.ir.backend.js.utils.valueArguments
 import org.jetbrains.kotlin.ir.builders.irString
-import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
-import org.jetbrains.kotlin.ir.declarations.createBlockBody
-import org.jetbrains.kotlin.ir.expressions.IrBlockBody
-import org.jetbrains.kotlin.ir.expressions.IrBody
+import org.jetbrains.kotlin.ir.declarations.IrFile
+import org.jetbrains.kotlin.ir.expressions.IrCall
+import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
-import org.jetbrains.kotlin.ir.types.IrType
-import org.jetbrains.kotlin.ir.types.IrTypeSystemContextImpl
-import org.jetbrains.kotlin.ir.util.isSubtypeOf
-import org.jetbrains.kotlin.name.CallableId
+import org.jetbrains.kotlin.ir.util.kotlinFqName
+import org.jetbrains.kotlin.konan.file.File
 import org.jetbrains.kotlin.name.FqName
-import org.jetbrains.kotlin.name.Name
 
 internal class FirstKotlinCompilerPluginElementTransformer(
     private val pluginContext: IrPluginContext,
-    private val firstKotlinCompilerDebugLogger: FirstKotlinCompilerDebugLogger
+    private val logger: FirstKotlinCompilerDebugLogger
 ) : IrElementTransformerVoidWithContext() {
 
-    override fun visitSimpleFunction(declaration: IrSimpleFunction): IrStatement {
-        declaration.body =
-            declaration.body?.let { body ->
-                firstKotlinCompilerDebugLogger.info("Transforming function: %s", declaration.name)
-                transformFunctionBody(declaration, body)
-            }
-        return super.visitSimpleFunction(declaration)
-    }
+    private val betterLogcat = FqName("logcat.betterLogcat")
 
-    @OptIn(UnsafeDuringIrConstructionAPI::class)
-    private fun transformFunctionBody(function: IrSimpleFunction, body: IrBody): IrBody {
+    private var visitingFile: IrFile? = null
 
-        val irFactory = pluginContext.irFactory
-        val builder = DeclarationIrBuilder(pluginContext, function.symbol)
-
-        val printlnSymbol =
-            PRINTLN_REF.resolveReference(pluginContext).single {
-                val parameters = it.owner.valueParameters
-                parameters.size == 1 &&
-                        parameters[0].type.isSubtypeOfStringType(builtIns = pluginContext.irBuiltIns)
-            }
-
-        val printHelloWorld =
-            builder.irCall(printlnSymbol).apply {
-                putValueArgument(0, builder.irString("Hello World! From plugin"))
-            }
-
-        return if (body is IrBlockBody) {
-            irFactory.createBlockBody(
-                body.startOffset, body.endOffset, listOf<IrStatement>(printHelloWorld) + body.statements
-            )
-        } else {
-            body
+    override fun visitFileNew(declaration: IrFile): IrFile {
+        visitingFile = declaration
+        return super.visitFileNew(declaration).also {
+            visitingFile = null
         }
     }
 
-    companion object {
-        val PRINTLN_REF =
-            CallableId(
-                FqName("kotlin.io"),
-                Name.identifier("println"),
-            )
+    @OptIn(UnsafeDuringIrConstructionAPI::class)
+    override fun visitCall(expression: IrCall): IrExpression {
+        if (expression.symbol.owner.kotlinFqName == betterLogcat) {
+            val visitingFile = visitingFile
+            if (visitingFile != null) {
+                if (expression.valueArguments[0] == null) {
+                    val builder = DeclarationIrBuilder(pluginContext, expression.symbol)
+                    val fileName = visitingFile.fileEntry
+                        .name
+                        // Remove path
+                        .substringAfterLast(File.separator)
+                        // Remove extension
+                        .substringBefore(".")
+                    expression.putValueArgument(
+                        0,
+                        builder.irString(fileName)
+                    )
+                }
+                return expression
+            } else {
+                logger.warning("Unexpected null visitingFile")
+            }
+        }
+        return super.visitCall(expression)
     }
-}
-
-inline fun CallableId.resolveReference(
-    pluginContext: IrPluginContext,
-) = pluginContext.referenceFunctions(this)
-
-fun IrType.isSubtypeOfStringType(builtIns: IrBuiltIns): Boolean {
-    return builtIns.stringType.isSubtypeOf(
-        this, IrTypeSystemContextImpl(builtIns)
-    ) // sim, invertido: String <: Any?
 }

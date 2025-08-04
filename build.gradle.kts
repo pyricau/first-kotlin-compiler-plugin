@@ -12,6 +12,7 @@ buildscript {
     }
 
     dependencies { classpath("com.github.thalesdev:first-kotlin-compiler-plugin:${libs.versions.project.get()}") }
+    dependencies { classpath("com.jakewharton.cite:cite-gradle-plugin:0.6.1") }
 }
 
 apply { plugin("first-kotlin-compiler-plugin") }
